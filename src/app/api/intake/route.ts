@@ -7,7 +7,7 @@ export async function POST(request: Request) {
     try { payload = await request.json(); } catch {
         return NextResponse.json({ success: false, error: "Invalid inquiry." }, { status: 400 });
     }
-    const { intent, fields, request_id, sms_consent_text } = payload || {};
+    const { intent, fields, request_id, sms_consent_text, turnstile_token } = payload || {};
     if (!INTAKE_INTENTS.includes(intent) || !fields || typeof fields !== "object" || Array.isArray(fields)) {
         return NextResponse.json({ success: false, error: "Invalid inquiry." }, { status: 400 });
     }
@@ -34,7 +34,7 @@ export async function POST(request: Request) {
         .map(([key,value]) => `${key}: ${value}`).join("\n");
     if (details.length > 5000) return NextResponse.json({ success: false, error: "Please shorten your inquiry details." }, { status: 422 });
     const attribution = cleanAttribution(payload.attribution);
-    const body = { request_id, answers: {
+    const body = { request_id, turnstile_token, answers: {
         first_name: name.shift(), last_name: name.join(" "), email: read("email"), phone: read("phone"),
         property_address: read("address"), inquiry_type: intent, message: details,
         sms_opt_in: intent === "sell" && read("sms_opt_in") === "on",
@@ -46,6 +46,10 @@ export async function POST(request: Request) {
             method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(30000),
         });
         const result = await response.json();
+        const code = result?.detail?.code;
+        if (!response.ok && (code === "website_challenge_required" || code === "website_challenge_unavailable")) {
+            return NextResponse.json({ success: false, code }, { status: response.status });
+        }
         if (!response.ok || result.success !== true || result.submission_id !== request_id || result.processing_status !== "processed") return NextResponse.json({ success: false,
             error: response.status === 422 ? String(result.detail || "Please check your contact details.") : "We could not confirm your inquiry. Please contact us before resubmitting." },
             { status: response.status === 422 ? 422 : 503 });

@@ -1,10 +1,13 @@
 "use client";
 
 import { useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { WebsiteChallenge } from "./WebsiteChallenge";
 import { SMS_CONSENT_COPY } from "@/lib/intake";
 import { siteConfig } from "@/lib/siteConfig";
 import { browserAttribution } from "@/lib/attribution";
 import { clearPendingIntake, decodePendingIntake, intakeReceiptMatches, pendingIntakeKey, readPendingIntake, savePendingIntake, UNCERTAIN_INTAKE } from "@/lib/pendingIntake";
+
+const TURNSTILE_SITE_KEY = process.env.NEXT_PUBLIC_WEBSITE_TURNSTILE_SITE_KEY;
 
 export type LeadFormIntent = "sell" | "buyer" | "financing" | "contact";
 
@@ -80,6 +83,9 @@ function LeadFormInner({ intent }: { intent: LeadFormIntent }) {
     const status = localStatus === "idle" && recovery.draft ? "uncertain" : localStatus;
     const values = recovery.draft?.payload.fields || editableValues;
     const busy = useRef(false);
+    const [challengeToken, setChallengeToken] = useState<string | null>(null);
+    const [challengeAttempt, setChallengeAttempt] = useState(0);
+    const needsChallenge = Boolean(TURNSTILE_SITE_KEY && !challengeToken);
 
     async function submit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
@@ -87,7 +93,7 @@ function LeadFormInner({ intent }: { intent: LeadFormIntent }) {
         await sendInquiry(Object.fromEntries(new FormData(event.currentTarget).entries()) as Record<string, string>);
     }
     async function sendInquiry(newFields?: Record<string, string>) {
-        if (!ready || blocked || busy.current) return;
+        if (!ready || blocked || needsChallenge || busy.current) return;
         let draft;
         try { draft = readPendingIntake(window.sessionStorage, intent); } catch {
             setBlocked(true);
@@ -114,10 +120,17 @@ function LeadFormInner({ intent }: { intent: LeadFormIntent }) {
         try {
             const response = await fetch("/api/intake", {
                 method: "POST", headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(draft.payload), signal: AbortSignal.timeout(45000),
+                body: JSON.stringify({ ...draft.payload, turnstile_token: challengeToken ?? undefined }), signal: AbortSignal.timeout(45000),
             });
             const result = await response.json();
             if (!response.ok || !intakeReceiptMatches(result, draft)) {
+                if (result?.code === "website_challenge_required" || result?.code === "website_challenge_unavailable") {
+                    if (firstAttempt) clearPendingIntake(window.sessionStorage, draft);
+                    setStatus(firstAttempt ? "idle" : "uncertain");
+                    setError(TURNSTILE_SITE_KEY ? "Complete a new verification and try again."
+                        : "Verification settings changed. Reload this page and try again.");
+                    return;
+                }
                 if (firstAttempt && (response.status === 422 || response.status === 400)) {
                     clearPendingIntake(window.sessionStorage, draft);
                     setStatus("idle");
@@ -135,7 +148,11 @@ function LeadFormInner({ intent }: { intent: LeadFormIntent }) {
         } catch {
             setStatus("uncertain");
             setError(UNCERTAIN_INTAKE);
-        } finally { busy.current = false; }
+        } finally {
+            busy.current = false;
+            setChallengeToken(null);
+            setChallengeAttempt(value => value + 1);
+        }
     }
     if (status === "saved") return <div role="status" className="rounded-xl border border-primary/20 p-8">
         <h2 className="text-xl font-semibold">Thank you — your inquiry has been received.</h2>
@@ -215,8 +232,13 @@ function LeadFormInner({ intent }: { intent: LeadFormIntent }) {
                 <p>Text messages are optional. This choice does not authorize AI calls.</p>
                 <p><a className="underline" href="/privacy-policy">SMS Privacy Policy</a> · <a className="underline" href="/terms">SMS Terms</a></p>
             </div>}
+            </fieldset>
+            {TURNSTILE_SITE_KEY && <WebsiteChallenge key={challengeAttempt}
+                siteKey={TURNSTILE_SITE_KEY} action="the-jays-dallas" onToken={setChallengeToken} />}
+            <fieldset disabled={!ready || blocked || status !== "idle"} className="space-y-6">
             <button
                 type="submit"
+                disabled={needsChallenge}
                 className="w-full rounded-xl bg-primary px-8 py-4 text-sm font-semibold text-paper shadow-lg shadow-primary/25 transition-all hover:bg-primary-light sm:w-auto"
             >
                 {status === "sending" ? "Saving your inquiry…" : FUNNEL_SUBMIT_LABEL[intent]}
@@ -230,7 +252,7 @@ function LeadFormInner({ intent }: { intent: LeadFormIntent }) {
             </p>
             </fieldset>
             {(error || (status !== "sending" && recovery.draft) || recovery.blocked) && <p role="alert" className="text-sm text-primary">{error || (recovery.blocked ? "This browser cannot recover a previous inquiry. Contact us before submitting again." : UNCERTAIN_INTAKE)} Call {siteConfig.phone} or email {siteConfig.email}.</p>}
-            {status === "uncertain" && <button type="button" disabled={!ready || blocked} onClick={()=>void sendInquiry()} className="rounded-xl bg-primary px-8 py-4 text-sm font-semibold text-paper disabled:opacity-50">Retry Saved Inquiry</button>}
+            {status === "uncertain" && <button type="button" disabled={!ready || blocked || needsChallenge} onClick={()=>void sendInquiry()} className="rounded-xl bg-primary px-8 py-4 text-sm font-semibold text-paper disabled:opacity-50">Retry Saved Inquiry</button>}
         </form>
     );
 }

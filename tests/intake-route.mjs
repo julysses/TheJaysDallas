@@ -113,3 +113,21 @@ for(const mode of ['network','unconfirmed','rejected']) test(`${mode} cannot pro
   globalThis.fetch=async()=>{if(mode==='network')throw new Error('lost response');return Response.json({success:false},{status:mode==='rejected'?503:200});};
   try {const response=await POST(request({intent:'contact',fields:{...base,...variants.contact}})); assert.equal(response.status,503);assert.equal((await response.json()).success,false);} finally{globalThis.fetch=original;}
 });
+
+test('passes a fresh website token separately from the saved inquiry fields', async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = async (_url, options) => {
+    const body = JSON.parse(options.body);
+    assert.equal(body.turnstile_token, 'synthetic-token');
+    assert.equal(body.answers.turnstile_token, undefined);
+    return Response.json({detail:{code:'website_challenge_required'}}, {status:403});
+  };
+  try {
+    const response = await POST(request({intent:'contact', fields:{...base,...variants.contact},
+      turnstile_token:'synthetic-token'}));
+    assert.equal(response.status,403);
+    assert.deepEqual(await response.json(), {success:false, code:'website_challenge_required'});
+  } finally {
+    globalThis.fetch = original;
+  }
+});
