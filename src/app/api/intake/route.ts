@@ -29,6 +29,7 @@ export async function POST(request: Request) {
         : intent === "financing" ? ["name", "email", "phone", "inquiryType", "investmentRange", "message"]
         : ["name", "email", "message"];
     if (required.some(key => !read(key))) return NextResponse.json({ success: false, error: "Please complete the required fields." }, { status: 422 });
+    if (intent === "sell" && !/^\s*\d+[A-Za-z]?(?:-\d+)?\s+[^,\n]+,\s*[^,\d\n]+,\s*(?:[A-Za-z]{2})\s+\d{5}(?:-\d{4})?\s*$/i.test(read("address"))) return NextResponse.json({ success: false, error: "Enter the full property address: street number and name, city, state and ZIP code." }, { status: 422 });
     const name = read("name").split(/\s+/);
     const details = Object.entries(fields).filter(([key]) => !["name", "email", "phone", "sms_opt_in"].includes(key))
         .map(([key,value]) => `${key}: ${value}`).join("\n");
