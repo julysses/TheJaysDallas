@@ -17,9 +17,18 @@ function load(file, overrides = {}) {
 const disclosure = load('../src/lib/intake.ts');
 const attribution = load('../src/lib/attribution.ts');
 const pending = load('../src/lib/pendingIntake.ts', {'./intake': disclosure, './attribution': attribution});
-const propertyAddress = load('../src/lib/propertyAddress.ts');
-const { POST } = load('../src/app/api/intake/route.ts', {'@/lib/intake': disclosure, '@/lib/attribution': attribution, '@/lib/propertyAddress': propertyAddress});
-const base = {name:'Test Owner', email:'test@example.com', phone:'2147010100'};
+const sellerInput = load('../src/lib/sellerInput.ts');
+const propertyAddress = load('../src/lib/propertyAddress.ts', {'./sellerInput': sellerInput});
+const sellerEmailDomain = load('../src/lib/sellerEmailDomain.ts', {'node:dns/promises': {
+  Resolver: class {
+    async resolveMx(domain) {
+      if (domain === 'missing-seller-domain.com') throw Object.assign(new Error('NXDOMAIN'), {code:'ENOTFOUND'});
+      return [{exchange:'mock.mx',priority:1}];
+    }
+  },
+}});
+const { POST } = load('../src/app/api/intake/route.ts', {'@/lib/intake': disclosure, '@/lib/attribution': attribution, '@/lib/propertyAddress': propertyAddress, '@/lib/sellerInput': sellerInput, '@/lib/sellerEmailDomain': sellerEmailDomain});
+const base = {name:"Ana M. O’Neill", email:'fixture+offer@gmail.com', phone:'2147010100'};
 const variants = {
   sell:{address:'123 Main St, Dallas, TX 75201',condition:'Move-in ready',timeline:'Just exploring options'},
   buyer:{neighborhoods:'Oak Cliff',budget:'Under $300k',preApproval:'Paying cash'},
@@ -121,4 +130,24 @@ test('incomplete seller property addresses never reach CRM',async()=>{
  let called=false;
  globalThis.fetch=()=>{called=true;throw new Error('must not contact CRM');};
  try {for(const address of ['', '   ', 'Dallas', '123 Main St', '123 Main St, Dallas, TX', '123 Main St, Dallas, ZZ 75201', '123 --, Dallas, TX 75201', '123 Main St, Dallas, TX 00000']) assert.equal((await POST(request({intent:'sell',fields:{...base,...variants.sell,address}}))).status,422);assert.equal(called,false);}finally{globalThis.fetch=original;}
+});
+
+test('seller junk is rejected before CRM contact', async () => {
+  const original = globalThis.fetch;
+  let called = false;
+  globalThis.fetch = () => { called = true; throw new Error('must not contact CRM'); };
+  try {
+    const junkFields = [
+      {name:'!!!! 9999'}, {name:'qqqqqq'}, {name:'Asdfghjkl'},
+      {email:'asdf123@gmail.com'}, {email:'seller@missing.invalid'}, {email:'oops@foo..com'}, {email:'seller@missing-seller-domain.com'},
+      {phone:'xx2147010100'}, {phone:'0000000000'},
+      {address:'123 Qwerty St, Dallas, TX 75201'}, {address:'123 Main St, qqqqqq, TX 75201'},
+    ];
+    for (const fields of junkFields) {
+      const response = await POST(request({intent:'sell',fields:{...base,...variants.sell,...fields}}));
+      assert.equal(response.status,422);
+      assert.equal((await response.json()).success,false);
+    }
+    assert.equal(called,false);
+  } finally { globalThis.fetch = original; }
 });
