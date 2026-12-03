@@ -23,7 +23,7 @@ const FUNNEL_FIELDS: Record<LeadFormIntent, FieldConfig[]> = {
         { name: "message", label: "Message", type: "textarea", required: true, placeholder: "Tell us more..." },
     ],
     sell: [
-        { name: "address", label: "Property Address", type: "text", required: true, placeholder: "123 Main St, Dallas, TX" },
+        { name: "address", label: "Property Address (street, city, state, ZIP)", type: "text", required: true, placeholder: "123 Main St, Dallas, TX 75201" },
         { name: "condition", label: "Property Condition", type: "select", required: true, options: ["Move-in ready", "Needs minor repairs", "Needs major repairs", "Tear-down / land value"] },
         { name: "timeline", label: "Timeline to Sell", type: "select", required: true, options: ["As soon as possible", "Within 30 days", "1–3 months", "Just exploring options"] },
         { name: "notes", label: "Anything else we should know?", type: "textarea", placeholder: "Tell us about the property..." },
@@ -84,7 +84,12 @@ function LeadFormInner({ intent }: { intent: LeadFormIntent }) {
     async function submit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
         if (status !== "idle") return;
-        await sendInquiry(Object.fromEntries(new FormData(event.currentTarget).entries()) as Record<string, string>);
+        const submitted = Object.fromEntries(new FormData(event.currentTarget).entries()) as Record<string, string>;
+        if (intent === "sell" && !/^\s*\d+[A-Za-z]?(?:-\d+)?\s+[^,\n]+,\s*[^,\d\n]+,\s*(?:[A-Za-z]{2})\s+\d{5}(?:-\d{4})?\s*$/i.test(submitted.address || "")) {
+            setError("Enter the full property address: street number and name, city, state and ZIP code.");
+            return;
+        }
+        await sendInquiry(submitted);
     }
     async function sendInquiry(newFields?: Record<string, string>) {
         if (!ready || blocked || busy.current) return;
