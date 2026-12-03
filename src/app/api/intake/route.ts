@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { INTAKE_INTENTS, SMS_CONSENT_COPY } from "@/lib/intake";
 import { cleanAttribution } from "@/lib/attribution";
 import { isCompletePropertyAddress, PROPERTY_ADDRESS_ERROR } from "@/lib/propertyAddress";
+import { validateSellerContact } from "@/lib/sellerInput";
+import { canReceiveSellerEmail } from "@/lib/sellerEmailDomain";
 
 export async function POST(request: Request) {
     let payload;
@@ -28,11 +30,20 @@ export async function POST(request: Request) {
     if (intent === "sell" && !isCompletePropertyAddress(read("address"))) {
         return NextResponse.json({ success: false, error: PROPERTY_ADDRESS_ERROR }, { status: 422 });
     }
+    if (intent === "sell") {
+        const errors = Object.values(validateSellerContact({
+            first_name: read("name"), phone: read("phone"), email: read("email"),
+        }, true));
+        if (errors.length) return NextResponse.json({ success: false, error: errors[0] }, { status: 422 });
+    }
     const required = intent === "sell" ? ["name", "email", "phone", "condition", "timeline"]
         : intent === "buyer" ? ["name", "email", "phone", "neighborhoods", "budget", "preApproval"]
         : intent === "financing" ? ["name", "email", "phone", "inquiryType", "investmentRange", "message"]
         : ["name", "email", "message"];
     if (required.some(key => !read(key))) return NextResponse.json({ success: false, error: "Please complete the required fields." }, { status: 422 });
+    if (intent === "sell" && !await canReceiveSellerEmail(read("email"))) {
+        return NextResponse.json({ success: false, field: "email", error: "Enter an email address with a domain that can receive mail." }, { status: 422 });
+    }
     const name = read("name").split(/\s+/);
     const details = Object.entries(fields).filter(([key]) => !["name", "email", "phone", "sms_opt_in"].includes(key))
         .map(([key,value]) => `${key}: ${value}`).join("\n");

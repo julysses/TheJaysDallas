@@ -4,7 +4,8 @@ import { useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 
 import { SMS_CONSENT_COPY } from "@/lib/intake";
 import { siteConfig } from "@/lib/siteConfig";
 import { browserAttribution } from "@/lib/attribution";
-import { formatPropertyAddress, isCompletePropertyAddress, propertyAddressFields, validatePropertyAddress, type PropertyAddressKey } from "@/lib/propertyAddress";
+import { formatPropertyAddress, isCompletePropertyAddress, propertyAddressFields, validatePropertyAddress } from "@/lib/propertyAddress";
+import { validateSellerContact } from "@/lib/sellerInput";
 import { clearPendingIntake, decodePendingIntake, intakeReceiptMatches, pendingIntakeKey, readPendingIntake, savePendingIntake, UNCERTAIN_INTAKE } from "@/lib/pendingIntake";
 
 export type LeadFormIntent = "sell" | "buyer" | "financing" | "contact";
@@ -66,7 +67,7 @@ function LeadFormInner({ intent }: { intent: LeadFormIntent }) {
     const fields = FUNNEL_FIELDS[intent];
     const [localStatus, setStatus] = useState<"idle" | "sending" | "saved" | "uncertain">("idle");
     const [error, setError] = useState("");
-    const [addressErrors, setAddressErrors] = useState<Partial<Record<PropertyAddressKey, string>>>({});
+    const [sellerErrors, setSellerErrors] = useState<Record<string, string | undefined>>({});
     const [editableValues, setValues] = useState<Record<string, string>>({});
     const [manuallyBlocked, setBlocked] = useState(false);
     const snapshot = useSyncExternalStore(subscribePending, () => {
@@ -82,6 +83,16 @@ function LeadFormInner({ intent }: { intent: LeadFormIntent }) {
     const values = recovery.draft?.payload.fields || editableValues;
     const previouslySubmittedAddress = recovery.draft?.payload.fields.address;
     const busy = useRef(false);
+    const changeSellerField = (key: string, value: string) => {
+        setValues({ ...values, [key]: value });
+        setSellerErrors(previous => ({ ...previous, [key]: undefined }));
+    };
+    const sellerErrorProps = (key: string) => ({
+        "aria-invalid": Boolean(sellerErrors[key]),
+        "aria-describedby": sellerErrors[key] ? `${key}-error` : undefined,
+    });
+    const sellerErrorText = (key: string) => sellerErrors[key] &&
+        <p id={`${key}-error`} className="mt-1 text-sm text-primary">{sellerErrors[key]}</p>;
 
     async function submit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
@@ -89,11 +100,12 @@ function LeadFormInner({ intent }: { intent: LeadFormIntent }) {
         const form = event.currentTarget;
         const submitted = Object.fromEntries(new FormData(form).entries()) as Record<string, string>;
         if (intent === "sell") {
-            const errors = validatePropertyAddress(editableValues);
-            setAddressErrors(errors);
-            const first = propertyAddressFields.find(({ key }) => errors[key]);
+            const { first_name, ...contactErrors } = validateSellerContact({ ...submitted, first_name: submitted.name }, true);
+            const errors = { ...contactErrors, name: first_name, ...validatePropertyAddress(editableValues) };
+            setSellerErrors(errors);
+            const first = Object.keys(errors).find(key => errors[key as keyof typeof errors]);
             if (first) {
-                form.querySelector<HTMLInputElement>(`#${first.key}`)?.focus();
+                form.querySelector<HTMLInputElement>(`#${first}`)?.focus();
                 return;
             }
             submitted.address = formatPropertyAddress(editableValues);
@@ -135,7 +147,12 @@ function LeadFormInner({ intent }: { intent: LeadFormIntent }) {
                 if (firstAttempt && (response.status === 422 || response.status === 400)) {
                     clearPendingIntake(window.sessionStorage, draft);
                     setStatus("idle");
-                    setError(result.error || "Please check your answers and try again.");
+                    if (intent === "sell" && result.field === "email" && typeof result.error === "string") {
+                        setSellerErrors(previous => ({ ...previous, email: result.error }));
+                        document.getElementById("email")?.focus();
+                    } else {
+                        setError(result.error || "Please check your answers and try again.");
+                    }
                 } else {
                     setStatus("uncertain");
                     setError(UNCERTAIN_INTAKE);
@@ -164,20 +181,23 @@ function LeadFormInner({ intent }: { intent: LeadFormIntent }) {
                     <label htmlFor="name" className="block text-sm font-medium text-charcoal">
                         Name
                     </label>
-                    <input type="text" id="name" name="name" required placeholder="Your name" value={values.name || ""} onChange={e=>setValues({...values,name:e.target.value})} className={fieldClasses} />
+                    <input type="text" id="name" name="name" required placeholder="Your name" value={values.name || ""} onChange={e=>changeSellerField("name",e.target.value)} className={fieldClasses} {...sellerErrorProps("name")} />
+                    {sellerErrorText("name")}
                 </div>
                 <div>
                     <label htmlFor="email" className="block text-sm font-medium text-charcoal">
                         Email
                     </label>
-                    <input type="email" id="email" name="email" required placeholder="you@example.com" value={values.email || ""} onChange={e=>setValues({...values,email:e.target.value})} className={fieldClasses} />
+                    <input type="email" id="email" name="email" required placeholder="Your email" value={values.email || ""} onChange={e=>changeSellerField("email",e.target.value)} className={fieldClasses} {...sellerErrorProps("email")} />
+                    {sellerErrorText("email")}
                 </div>
             </div>
             <div>
                 <label htmlFor="phone" className="block text-sm font-medium text-charcoal">
                     Phone
                 </label>
-                <input type="tel" id="phone" name="phone" required={intent !== "contact"} placeholder="(214) 555-0100" value={values.phone || ""} onChange={e=>setValues({...values,phone:e.target.value})} className={fieldClasses} />
+                <input type="tel" id="phone" name="phone" required={intent !== "contact"} placeholder="(214) 555-0100" value={values.phone || ""} onChange={e=>changeSellerField("phone",e.target.value)} className={fieldClasses} {...sellerErrorProps("phone")} />
+                {sellerErrorText("phone")}
             </div>
 
             {intent === "sell" && (previouslySubmittedAddress ? (
@@ -194,19 +214,15 @@ function LeadFormInner({ intent }: { intent: LeadFormIntent }) {
                                 id={key}
                                 type="text"
                                 aria-required="true"
-                                aria-invalid={Boolean(addressErrors[key])}
-                                aria-describedby={addressErrors[key] ? `${key}-error` : undefined}
+                                {...sellerErrorProps(key)}
                                 autoComplete="off"
                                 placeholder={placeholder}
                                 value={values[key] || ""}
                                 maxLength={key === "property_state" ? 2 : key === "property_zip_code" ? 10 : undefined}
-                                onChange={event => {
-                                    setValues({ ...values, [key]: event.target.value });
-                                    setAddressErrors({ ...addressErrors, [key]: undefined });
-                                }}
+                                onChange={event => changeSellerField(key, event.target.value)}
                                 className={fieldClasses}
                             />
-                            {addressErrors[key] && <p id={`${key}-error`} className="mt-1 text-sm text-primary">{addressErrors[key]}</p>}
+                            {sellerErrorText(key)}
                         </div>
                     ))}
                 </div>
