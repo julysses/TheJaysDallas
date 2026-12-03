@@ -4,6 +4,7 @@ import { useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 
 import { SMS_CONSENT_COPY } from "@/lib/intake";
 import { siteConfig } from "@/lib/siteConfig";
 import { browserAttribution } from "@/lib/attribution";
+import { formatPropertyAddress, isCompletePropertyAddress, propertyAddressFields, validatePropertyAddress, type PropertyAddressKey } from "@/lib/propertyAddress";
 import { clearPendingIntake, decodePendingIntake, intakeReceiptMatches, pendingIntakeKey, readPendingIntake, savePendingIntake, UNCERTAIN_INTAKE } from "@/lib/pendingIntake";
 
 export type LeadFormIntent = "sell" | "buyer" | "financing" | "contact";
@@ -23,7 +24,6 @@ const FUNNEL_FIELDS: Record<LeadFormIntent, FieldConfig[]> = {
         { name: "message", label: "Message", type: "textarea", required: true, placeholder: "Tell us more..." },
     ],
     sell: [
-        { name: "address", label: "Property Address (street, city, state, ZIP)", type: "text", required: true, placeholder: "123 Main St, Dallas, TX 75201" },
         { name: "condition", label: "Property Condition", type: "select", required: true, options: ["Move-in ready", "Needs minor repairs", "Needs major repairs", "Tear-down / land value"] },
         { name: "timeline", label: "Timeline to Sell", type: "select", required: true, options: ["As soon as possible", "Within 30 days", "1–3 months", "Just exploring options"] },
         { name: "notes", label: "Anything else we should know?", type: "textarea", placeholder: "Tell us about the property..." },
@@ -66,6 +66,7 @@ function LeadFormInner({ intent }: { intent: LeadFormIntent }) {
     const fields = FUNNEL_FIELDS[intent];
     const [localStatus, setStatus] = useState<"idle" | "sending" | "saved" | "uncertain">("idle");
     const [error, setError] = useState("");
+    const [addressErrors, setAddressErrors] = useState<Partial<Record<PropertyAddressKey, string>>>({});
     const [editableValues, setValues] = useState<Record<string, string>>({});
     const [manuallyBlocked, setBlocked] = useState(false);
     const snapshot = useSyncExternalStore(subscribePending, () => {
@@ -79,15 +80,23 @@ function LeadFormInner({ intent }: { intent: LeadFormIntent }) {
     const blocked = manuallyBlocked || recovery.blocked;
     const status = localStatus === "idle" && recovery.draft ? "uncertain" : localStatus;
     const values = recovery.draft?.payload.fields || editableValues;
+    const previouslySubmittedAddress = recovery.draft?.payload.fields.address;
     const busy = useRef(false);
 
     async function submit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
         if (status !== "idle") return;
-        const submitted = Object.fromEntries(new FormData(event.currentTarget).entries()) as Record<string, string>;
-        if (intent === "sell" && !/^\s*\d+[A-Za-z]?(?:-\d+)?\s+[^,\n]+,\s*[^,\d\n]+,\s*(?:[A-Za-z]{2})\s+\d{5}(?:-\d{4})?\s*$/i.test(submitted.address || "")) {
-            setError("Enter the full property address: street number and name, city, state and ZIP code.");
-            return;
+        const form = event.currentTarget;
+        const submitted = Object.fromEntries(new FormData(form).entries()) as Record<string, string>;
+        if (intent === "sell") {
+            const errors = validatePropertyAddress(editableValues);
+            setAddressErrors(errors);
+            const first = propertyAddressFields.find(({ key }) => errors[key]);
+            if (first) {
+                form.querySelector<HTMLInputElement>(`#${first.key}`)?.focus();
+                return;
+            }
+            submitted.address = formatPropertyAddress(editableValues);
         }
         await sendInquiry(submitted);
     }
@@ -171,6 +180,38 @@ function LeadFormInner({ intent }: { intent: LeadFormIntent }) {
                 <input type="tel" id="phone" name="phone" required={intent !== "contact"} placeholder="(214) 555-0100" value={values.phone || ""} onChange={e=>setValues({...values,phone:e.target.value})} className={fieldClasses} />
             </div>
 
+            {intent === "sell" && (previouslySubmittedAddress ? (
+                <div>
+                    <label htmlFor="submitted-address" className="block text-sm font-medium text-charcoal">Submitted property address</label>
+                    <input id="submitted-address" value={previouslySubmittedAddress} readOnly className={fieldClasses} />
+                </div>
+            ) : (
+                <div className="grid gap-6 sm:grid-cols-2">
+                    {propertyAddressFields.map(({ key, label, placeholder }) => (
+                        <div key={key} className={key === "property_street_address" ? "sm:col-span-2" : undefined}>
+                            <label htmlFor={key} className="block text-sm font-medium text-charcoal">{label}</label>
+                            <input
+                                id={key}
+                                type="text"
+                                aria-required="true"
+                                aria-invalid={Boolean(addressErrors[key])}
+                                aria-describedby={addressErrors[key] ? `${key}-error` : undefined}
+                                autoComplete="off"
+                                placeholder={placeholder}
+                                value={values[key] || ""}
+                                maxLength={key === "property_state" ? 2 : key === "property_zip_code" ? 10 : undefined}
+                                onChange={event => {
+                                    setValues({ ...values, [key]: event.target.value });
+                                    setAddressErrors({ ...addressErrors, [key]: undefined });
+                                }}
+                                className={fieldClasses}
+                            />
+                            {addressErrors[key] && <p id={`${key}-error`} className="mt-1 text-sm text-primary">{addressErrors[key]}</p>}
+                        </div>
+                    ))}
+                </div>
+            ))}
+
             {fields.map((field) => (
                 <div key={field.name}>
                     <label htmlFor={field.name} className="block text-sm font-medium text-charcoal">
@@ -235,7 +276,9 @@ function LeadFormInner({ intent }: { intent: LeadFormIntent }) {
             </p>
             </fieldset>
             {(error || (status !== "sending" && recovery.draft) || recovery.blocked) && <p role="alert" className="text-sm text-primary">{error || (recovery.blocked ? "This browser cannot recover a previous inquiry. Contact us before submitting again." : UNCERTAIN_INTAKE)} Call {siteConfig.phone} or email {siteConfig.email}.</p>}
-            {status === "uncertain" && <button type="button" disabled={!ready || blocked} onClick={()=>void sendInquiry()} className="rounded-xl bg-primary px-8 py-4 text-sm font-semibold text-paper disabled:opacity-50">Retry Saved Inquiry</button>}
+            {status === "uncertain" && intent === "sell" && recovery.draft && !isCompletePropertyAddress(previouslySubmittedAddress)
+                ? <p role="status" className="text-sm">Your saved inquiry has an incomplete property address. Call {siteConfig.phone} to check its status and provide the full address.</p>
+                : status === "uncertain" && <button type="button" disabled={!ready || blocked} onClick={()=>void sendInquiry()} className="rounded-xl bg-primary px-8 py-4 text-sm font-semibold text-paper disabled:opacity-50">Retry Saved Inquiry</button>}
         </form>
     );
 }
