@@ -179,9 +179,9 @@ function LeadFormInner({ intent }: { intent: LeadFormIntent }) {
             <div className="grid gap-6 sm:grid-cols-2">
                 <div>
                     <label htmlFor="name" className="block text-sm font-medium text-charcoal">
-                        Name
+                        {intent === "sell" ? "Full name" : "Name"}
                     </label>
-                    <input type="text" id="name" name="name" required placeholder="Your name" value={values.name || ""} onChange={e=>changeSellerField("name",e.target.value)} className={fieldClasses} {...sellerErrorProps("name")} />
+                    <input type="text" id="name" name="name" required placeholder={intent === "sell" ? "Your full name" : "Your name"} autoComplete={intent === "sell" ? "name" : undefined} value={values.name || ""} onChange={e=>changeSellerField("name",e.target.value)} className={fieldClasses} {...sellerErrorProps("name")} />
                     {sellerErrorText("name")}
                 </div>
                 <div>
